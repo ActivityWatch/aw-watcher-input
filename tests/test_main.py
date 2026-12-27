@@ -1,3 +1,7 @@
+import os
+import signal
+import threading
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
@@ -5,7 +9,7 @@ from unittest import mock
 from aw_transform.heartbeats import heartbeat_reduce
 from click.testing import CliRunner
 
-from aw_watcher_input.main import build_event, main
+from aw_watcher_input.main import _disconnect, build_event, main, window_bounds
 
 POLL_TIME = 5
 TIMEOUT = POLL_TIME + 0.1
@@ -74,6 +78,73 @@ class TestHeartbeatMerge(unittest.TestCase):
 
         self.assertNotEqual(first.data, second.data)
         self.assertEqual(pulsetime, 0.0)
+
+
+class TestWindowBounds(unittest.TestCase):
+    def test_windows_are_contiguous(self):
+        for late in (0, 0.2, 4):
+            now = T0 + timedelta(seconds=POLL_TIME + late)
+            self.assertEqual(window_bounds(T0, now, POLL_TIME), (T0, now))
+
+    def test_suspended_time_is_left_out(self):
+        # Keys pressed just before closing the lid stay on that evening.
+        now = T0 + timedelta(hours=8)
+        self.assertEqual(window_bounds(T0, now, POLL_TIME), (T0, T0 + WINDOW))
+
+    def test_clock_set_back(self):
+        now = T0 - timedelta(hours=1)
+        self.assertEqual(window_bounds(T0, now, POLL_TIME), (now - WINDOW, now))
+
+    def test_idle_time_does_not_merge_across_a_suspend(self):
+        now = T0 + timedelta(hours=8)
+        windows = [
+            (T0 - WINDOW, T0),
+            window_bounds(T0, now, POLL_TIME),
+            (now, now + WINDOW),
+        ]
+        events = [
+            build_event(start, end, {"presses": 0}, {"clicks": 0}, 1, POLL_TIME)[0]
+            for start, end in windows
+        ]
+        merged = heartbeat_reduce(events, TIMEOUT)
+        self.assertEqual([e.duration for e in merged], [2 * WINDOW, WINDOW])
+
+
+class TestStop(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "Windows ends a process without a signal")
+    def test_sigterm_disconnects_the_client(self):
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+        listener = mock.Mock()
+        listener.next_event.return_value = {}
+
+        def sigterm(_):
+            os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(1)
+            raise RuntimeError("did not stop")
+
+        with mock.patch(
+            "aw_watcher_input.main.aw_client.ActivityWatchClient"
+        ) as client, mock.patch(
+            "aw_watcher_input.main._create_listeners",
+            return_value=(listener, listener),
+        ), mock.patch(
+            "aw_watcher_input.main.sleep", side_effect=sigterm
+        ):
+            result = CliRunner().invoke(main, ["--poll-time", "5"])
+
+        self.assertEqual(result.exit_code, 0, result.exception)
+        client.return_value.disconnect.assert_called_once_with()
+
+    def test_server_that_does_not_answer_does_not_block_stopping(self):
+        answer = threading.Event()
+        self.addCleanup(answer.set)
+        client = mock.Mock()
+        client.disconnect.side_effect = answer.wait
+
+        start = time.monotonic()
+        _disconnect(client, timeout=0.1)
+
+        self.assertLess(time.monotonic() - start, 1)
 
 
 class TestOrphanDetection(unittest.TestCase):
