@@ -93,6 +93,37 @@ class Duration(click.ParamType):
             self.fail(str(e), param, ctx)
 
 
+def _restart_dead_listeners(
+    keyboard: EventFactory, mouse: EventFactory
+) -> Tuple[EventFactory, EventFactory]:
+    """Start a new pynput listener for each one whose thread has died (#49).
+
+    A pynput listener thread ends when the X server restarts, the session is
+    switched, or a callback raises. Nothing tells the loop, so it would go on
+    sending zero counts for good. The evdev listeners are left alone: they
+    rescan for devices themselves, and their is_alive() is false while no
+    device is attached, which is not a failure.
+    """
+    restarted = []
+    for kind, listener, listener_type in (
+        ("keyboard", keyboard, KeyboardListener),
+        ("mouse", mouse, MouseListener),
+    ):
+        if isinstance(listener, listener_type) and not listener.is_alive():
+            logger.warning("The %s listener died, starting a new one", kind)
+            try:
+                replacement = listener_type()
+                replacement.start()
+            except Exception:
+                # Keep the dead one and try again at the next poll, e.g. while
+                # the X server is still starting.
+                logger.exception("Could not restart the %s listener", kind)
+            else:
+                listener = replacement
+        restarted.append(listener)
+    return restarted[0], restarted[1]
+
+
 def _create_listeners() -> Tuple[EventFactory, EventFactory]:
     """Return (keyboard, mouse) listeners appropriate for the current session.
 
@@ -216,6 +247,8 @@ def main(
         # FIXME: Counts both keyup and keydown
         keyboard_data = keyboard.next_event()
         mouse_data = mouse.next_event()
+        # After reading, so that what a dying listener recorded still counts.
+        keyboard, mouse = _restart_dead_listeners(keyboard, mouse)
         seq += 1
         start, end = window_bounds(last_run, now, time_to_sleep)
         e, pulsetime = build_event(

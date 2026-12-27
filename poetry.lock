@@ -86,11 +86,14 @@ pynput = "*"
 pyobjc-framework-Quartz = {version = "*", markers = "sys_platform == \"darwin\""}
 python-xlib = {version = "0.31", markers = "sys_platform == \"linux\""}
 
+[package.extras]
+gamepad = ["evdev (>=1.4)"]
+
 [package.source]
 type = "git"
 url = "https://github.com/ActivityWatch/aw-watcher-afk.git"
 reference = "HEAD"
-resolved_reference = "9f9a4fd3c51635ba362a51ac8e7bc47abd56fa05"
+resolved_reference = "f8224774c11e52e71dc59b4cf202d8b60a71dfc4"
 
 [[package]]
 name = "black"
