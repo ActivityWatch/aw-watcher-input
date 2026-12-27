@@ -164,6 +164,9 @@ def main(
             raise click.BadParameter(f"poll_time in the config file: {err}")
     if not math.isfinite(poll_time) or poll_time <= 0:
         raise click.BadParameter("poll_time must be a finite number greater than 0")
+    # Store the parent PID for orphan detection, as aw-watcher-afk does
+    initial_ppid = os.getppid()
+
     logger.info("Starting watcher...")
     client = aw_client.ActivityWatchClient(
         "aw-watcher-input", testing=testing, host=host, port=port
@@ -196,6 +199,14 @@ def main(
         # ensure that the sleep time is between 0 and poll_time (if system time is changed, this might be negative)
         time_to_sleep = max(min(time_to_sleep, poll_time), 0)
         sleep(time_to_sleep)
+
+        # If aw-qt crashed, stop instead of running on as an orphan. An orphan
+        # keeps the single-instance lock, so the aw-watcher-input that the next
+        # aw-qt starts would exit at once and be reported as crashing.
+        # (On Windows getppid() never changes, so this never triggers there.)
+        if os.getppid() != initial_ppid:
+            logger.info("Stopping because the parent process died")
+            break
 
         now = datetime.now(tz=timezone.utc)
 
