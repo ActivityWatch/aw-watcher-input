@@ -219,6 +219,7 @@ class TestDeadListener(unittest.TestCase):
         FakeKeyboard.started = []
         patcher = mock.patch.multiple(
             "aw_watcher_input.main",
+            LISTENER_STARTUP_GRACE=0,
             KeyboardListener=FakeKeyboard,
             MouseListener=FakeMouse,
         )
@@ -258,11 +259,27 @@ class TestDeadListener(unittest.TestCase):
         keyboard, _ = _restart_dead_listeners(dead, FakeMouse())
         self.assertIsNot(keyboard, dead)
 
+    def test_replacement_that_dies_on_start_is_not_adopted(self):
+        # pynput's start() returns normally and the thread dies afterwards
+        # when the X server is down.
+        dead = FakeKeyboard(alive=False)
+
+        def start_then_die(self):
+            self.alive = False
+
+        with mock.patch.object(FakeKeyboard, "start", start_then_die):
+            keyboard, _ = _restart_dead_listeners(dead, FakeMouse())
+        self.assertIs(keyboard, dead)
+
     def test_input_after_the_listener_died_is_counted(self):
         # #49: the listener dies after the first poll window; input typed
         # after that must still reach the heartbeats.
         first = FakeKeyboard(alive=True)
-        first.next_event = mock.Mock(return_value={"presses": 1})
+        # Once dead, the old listener reports nothing: the second heartbeat's
+        # count can only come from the replacement.
+        first.next_event = mock.Mock(
+            side_effect=lambda: {"presses": 1 if first.alive else 0}
+        )
         replacements = []
 
         def start(self):
@@ -299,7 +316,8 @@ class TestDeadListener(unittest.TestCase):
             call.args[1].data.get("presses", 0)
             for call in client.return_value.heartbeat.call_args_list
         ]
-        self.assertEqual(presses, [1, 1])
+        # The dead listener reports 0; the 1 comes from the replacement.
+        self.assertEqual(presses, [0, 1])
         # The watcher starts the first listener itself, then one replacement.
         self.assertEqual(replacements[0], first)
         self.assertEqual(len(replacements), 2)

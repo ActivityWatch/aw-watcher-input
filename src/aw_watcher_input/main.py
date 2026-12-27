@@ -93,6 +93,11 @@ class Duration(click.ParamType):
             self.fail(str(e), param, ctx)
 
 
+# pynput opens the X connection inside the listener thread, so start() returns
+# normally even while the X server is down and the thread dies a moment later.
+LISTENER_STARTUP_GRACE = 0.5
+
+
 def _restart_dead_listeners(
     keyboard: EventFactory, mouse: EventFactory
 ) -> Tuple[EventFactory, EventFactory]:
@@ -114,10 +119,16 @@ def _restart_dead_listeners(
             try:
                 replacement = listener_type()
                 replacement.start()
+                # Give the thread time to fail (e.g. X is not back yet), so a
+                # replacement that is already dying is not adopted.
+                threading.Event().wait(LISTENER_STARTUP_GRACE)
+                if not replacement.is_alive():
+                    raise RuntimeError("the new listener died right after starting")
             except Exception:
-                # Keep the dead one and try again at the next poll, e.g. while
-                # the X server is still starting.
-                logger.exception("Could not restart the %s listener", kind)
+                # Keep the dead one and try again at the next poll.
+                logger.warning(
+                    "Could not restart the %s listener, will retry", kind, exc_info=True
+                )
             else:
                 listener = replacement
         restarted.append(listener)
