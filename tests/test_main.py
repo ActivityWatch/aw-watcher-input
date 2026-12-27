@@ -1,9 +1,11 @@
 import unittest
 from datetime import datetime, timedelta, timezone
+from unittest import mock
 
 from aw_transform.heartbeats import heartbeat_reduce
+from click.testing import CliRunner
 
-from aw_watcher_input.main import build_event
+from aw_watcher_input.main import build_event, main
 
 POLL_TIME = 5
 TIMEOUT = POLL_TIME + 0.1
@@ -72,6 +74,37 @@ class TestHeartbeatMerge(unittest.TestCase):
 
         self.assertNotEqual(first.data, second.data)
         self.assertEqual(pulsetime, 0.0)
+
+
+class TestOrphanDetection(unittest.TestCase):
+    def run_with_ppids(self, ppids):
+        """Run the watcher with the given os.getppid() results, return heartbeats."""
+        listener = mock.Mock()
+        listener.next_event.return_value = {}
+        with mock.patch(
+            "aw_watcher_input.main.aw_client.ActivityWatchClient"
+        ) as client, mock.patch(
+            "aw_watcher_input.main._create_listeners",
+            return_value=(listener, listener),
+        ), mock.patch(
+            # Fail rather than loop forever if the watcher never stops
+            "aw_watcher_input.main.sleep",
+            side_effect=[None] * len(ppids) + [RuntimeError("did not stop")],
+        ), mock.patch(
+            "aw_watcher_input.main.os.getppid", side_effect=ppids
+        ):
+            result = CliRunner().invoke(main, ["--poll-time", "5"])
+        self.assertIsNone(result.exception)
+        self.assertEqual(result.exit_code, 0)
+        return client.return_value.heartbeat.call_count
+
+    def test_stops_when_parent_dies(self):
+        # Two polls with the parent alive, then it dies (reparented to PID 1).
+        self.assertEqual(self.run_with_ppids([100, 100, 100, 1]), 2)
+
+    def test_started_by_init_keeps_running(self):
+        # Started by launchd/systemd: a parent PID of 1 is not an orphan.
+        self.assertEqual(self.run_with_ppids([1, 1, 1, 2]), 2)
 
 
 if __name__ == "__main__":
