@@ -7,9 +7,16 @@ from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 from aw_transform.heartbeats import heartbeat_reduce
+from aw_watcher_afk.listeners import KeyboardListener, MouseListener
 from click.testing import CliRunner
 
-from aw_watcher_input.main import _disconnect, build_event, main, window_bounds
+from aw_watcher_input.main import (
+    _disconnect,
+    _restart_dead_listeners,
+    build_event,
+    main,
+    window_bounds,
+)
 
 POLL_TIME = 5
 TIMEOUT = POLL_TIME + 0.1
@@ -176,6 +183,144 @@ class TestOrphanDetection(unittest.TestCase):
     def test_started_by_init_keeps_running(self):
         # Started by launchd/systemd: a parent PID of 1 is not an orphan.
         self.assertEqual(self.run_with_ppids([1, 1, 1, 2]), 2)
+
+
+class FakeKeyboard(KeyboardListener):
+    """A pynput keyboard listener without pynput, that can be dead."""
+
+    started = []
+
+    def __init__(self, alive=False):
+        super().__init__()
+        self.alive = alive
+
+    def start(self):
+        self.alive = True
+        FakeKeyboard.started.append(self)
+
+    def is_alive(self):
+        return self.alive
+
+
+class FakeMouse(MouseListener):
+    def __init__(self, alive=True):
+        super().__init__()
+        self.alive = alive
+
+    def start(self):
+        self.alive = True
+
+    def is_alive(self):
+        return self.alive
+
+
+class TestDeadListener(unittest.TestCase):
+    def setUp(self):
+        FakeKeyboard.started = []
+        patcher = mock.patch.multiple(
+            "aw_watcher_input.main",
+            LISTENER_STARTUP_GRACE=0,
+            KeyboardListener=FakeKeyboard,
+            MouseListener=FakeMouse,
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_dead_listener_is_replaced(self):
+        dead = FakeKeyboard(alive=False)
+        mouse = FakeMouse()
+
+        keyboard, same_mouse = _restart_dead_listeners(dead, mouse)
+
+        self.assertIsNot(keyboard, dead)
+        self.assertTrue(keyboard.is_alive())
+        self.assertIs(same_mouse, mouse)
+
+    def test_live_listeners_are_kept(self):
+        keyboard, mouse = FakeKeyboard(alive=True), FakeMouse()
+
+        self.assertEqual(_restart_dead_listeners(keyboard, mouse), (keyboard, mouse))
+        self.assertEqual(FakeKeyboard.started, [])
+
+    def test_other_listeners_are_not_restarted(self):
+        # The evdev listeners rescan for devices themselves.
+        other = mock.Mock()
+        other.is_alive.return_value = False
+
+        self.assertEqual(_restart_dead_listeners(other, other), (other, other))
+        other.start.assert_not_called()
+
+    def test_failed_restart_is_retried_at_the_next_poll(self):
+        dead = FakeKeyboard(alive=False)
+        with mock.patch.object(FakeKeyboard, "start", side_effect=OSError("no X")):
+            keyboard, _ = _restart_dead_listeners(dead, FakeMouse())
+        self.assertIs(keyboard, dead)
+
+        keyboard, _ = _restart_dead_listeners(dead, FakeMouse())
+        self.assertIsNot(keyboard, dead)
+
+    def test_replacement_that_dies_on_start_is_not_adopted(self):
+        # pynput's start() returns normally and the thread dies afterwards
+        # when the X server is down.
+        dead = FakeKeyboard(alive=False)
+
+        def start_then_die(self):
+            self.alive = False
+
+        with mock.patch.object(FakeKeyboard, "start", start_then_die):
+            keyboard, _ = _restart_dead_listeners(dead, FakeMouse())
+        self.assertIs(keyboard, dead)
+
+    def test_input_after_the_listener_died_is_counted(self):
+        # #49: the listener dies after the first poll window; input typed
+        # after that must still reach the heartbeats.
+        first = FakeKeyboard(alive=True)
+        # Once dead, the old listener reports nothing: the second heartbeat's
+        # count can only come from the replacement.
+        first.next_event = mock.Mock(
+            side_effect=lambda: {"presses": 1 if first.alive else 0}
+        )
+        replacements = []
+
+        def start(self):
+            self.alive = True
+            self.event_data["presses"] = 1
+            replacements.append(self)
+
+        sleeps = []
+
+        def sleep(_):
+            sleeps.append(None)
+            if len(sleeps) == 1:
+                first.alive = False
+            elif len(sleeps) > 3:
+                raise RuntimeError("did not stop")
+
+        with mock.patch(
+            "aw_watcher_input.main.aw_client.ActivityWatchClient"
+        ) as client, mock.patch(
+            "aw_watcher_input.main._create_listeners",
+            return_value=(first, FakeMouse()),
+        ), mock.patch.object(
+            FakeKeyboard, "start", start
+        ), mock.patch(
+            "aw_watcher_input.main.sleep",
+            side_effect=sleep,
+        ), mock.patch(
+            "aw_watcher_input.main.os.getppid", side_effect=[100, 100, 100, 1]
+        ):
+            result = CliRunner().invoke(main, ["--poll-time", "5"])
+
+        self.assertEqual(result.exit_code, 0, result.exception)
+        presses = [
+            call.args[1].data.get("presses", 0)
+            for call in client.return_value.heartbeat.call_args_list
+        ]
+        # The dead listener reports 0; the 1 comes from the replacement.
+        self.assertEqual(presses, [0, 1])
+        # The watcher starts the first listener itself, then one replacement.
+        self.assertEqual(replacements[0], first)
+        self.assertEqual(len(replacements), 2)
 
 
 if __name__ == "__main__":
