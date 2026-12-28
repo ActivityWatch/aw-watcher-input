@@ -8,18 +8,24 @@ NOTE: Work in progress, contributions welcome!
 NOTE: This does not track *which* keys you press, only that you pressed any key some number of times in a given time span. This is **not a keylogger**, and never will be (due to the massive security and privacy implications).
 
 
-# Build
+# Install
 
-Make sure you have Python 3.7+ and `poetry` installed, then install with `poetry install`.
+You probably have it already: ActivityWatch comes with aw-watcher-input, it is only switched off. In the menu of the ActivityWatch icon (next to the clock, or in the menu bar) open "Modules" and choose `aw-watcher-input`.
+
+Then look at the Timeline in ActivityWatch: there is a new row, "input". A click on one of its blocks shows the key presses (`presses`), clicks, mouse movement (`deltaX`, `deltaY`) and scrolling in it. Totals and a chart need the experimental [custom visualization](#custom-visualization), which you have to build from source (Node.js).
+
+## From source
+
+Make sure you have Python 3.8+ and `poetry` installed, then install with `poetry install`.
 
 
 # Usage
 
-Run `poetry run aw-watcher-input --help` for usage instructions.
+From source, run `poetry run aw-watcher-input --help` for usage instructions.
 
 The watcher sends one event every `poll_time` seconds (default 5). Plain numbers are seconds; you can also write e.g. `30s`, `2m` or `1h`. Change it with `--poll-time`, or set `poll_time` in `aw-watcher-input.toml` in the ActivityWatch config directory (e.g. `~/.config/activitywatch/aw-watcher-input/` on Linux), which is useful when aw-qt starts the watcher without arguments. A commented-out default config is written there on first run.
 
-We might eventually create binary builds (like the ones bundled with ActivityWatch for aw-watcher-afk and aw-watcher-window) to make it easier to get this watcher up and running, but it's still a bit too early for that.
+`--poll-time` and `poll_time` are newer than ActivityWatch v0.14.6, and so is the Wayland support below.
 
 
 ## Wayland
