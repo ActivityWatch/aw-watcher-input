@@ -12,7 +12,7 @@ NOTE: This does not track *which* keys you press, only that you pressed any key 
 
 You probably have it already: ActivityWatch comes with aw-watcher-input, it is only switched off. In the menu of the ActivityWatch icon (next to the clock, or in the menu bar) open "Modules" and choose `aw-watcher-input`.
 
-Then look at the Timeline in ActivityWatch: there is a new row, "input". A click on one of its blocks shows the key presses (`presses`), clicks, mouse movement (`deltaX`, `deltaY`) and scrolling in it. For totals and a chart, see [Custom visualization](#custom-visualization).
+Then look at the Timeline in ActivityWatch: there is a new row, "input". A click on one of its blocks shows the key presses (`presses`), clicks, mouse movement (`deltaX`, `deltaY`) and scrolling in it. Totals and a chart need the experimental [custom visualization](#custom-visualization), which you have to build from source (Node.js).
 
 ## From source
 
