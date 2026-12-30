@@ -5,7 +5,7 @@ import signal
 import sys
 import threading
 from datetime import datetime, timedelta, timezone
-from time import sleep
+from time import monotonic, sleep
 from typing import Dict, Optional, Tuple
 
 import aw_client
@@ -240,15 +240,24 @@ def main(
         time_to_sleep = poll_time - datetime.now().timestamp() % poll_time
         # ensure that the sleep time is between 0 and poll_time (if system time is changed, this might be negative)
         time_to_sleep = max(min(time_to_sleep, poll_time), 0)
-        sleep(time_to_sleep)
+        slept = time_to_sleep
+        stopping: Optional[BaseException] = None
+        started = monotonic()
+        try:
+            sleep(time_to_sleep)
+        except (KeyboardInterrupt, SystemExit) as exc:
+            # Send the input since the last poll before stopping: with a long
+            # poll time that can be an hour of it (#56).
+            stopping = exc
+            slept = monotonic() - started
 
         # If aw-qt crashed, stop instead of running on as an orphan. An orphan
         # keeps the single-instance lock, so the aw-watcher-input that the next
         # aw-qt starts would exit at once and be reported as crashing.
         # (On Windows getppid() never changes, so this never triggers there.)
-        if os.getppid() != initial_ppid:
+        if stopping is None and os.getppid() != initial_ppid:
             logger.info("Stopping because the parent process died")
-            break
+            stopping = SystemExit(0)
 
         now = datetime.now(tz=timezone.utc)
 
@@ -258,10 +267,11 @@ def main(
         # FIXME: Counts both keyup and keydown
         keyboard_data = keyboard.next_event()
         mouse_data = mouse.next_event()
-        # After reading, so that what a dying listener recorded still counts.
-        keyboard, mouse = _restart_dead_listeners(keyboard, mouse)
+        if stopping is None:
+            # After reading, so that what a dying listener recorded still counts.
+            keyboard, mouse = _restart_dead_listeners(keyboard, mouse)
         seq += 1
-        start, end = window_bounds(last_run, now, time_to_sleep)
+        start, end = window_bounds(last_run, now, slept)
         e, pulsetime = build_event(
             start,
             end,
@@ -277,3 +287,5 @@ def main(
             logger.debug(f"New input: {e}")
 
         client.heartbeat(bucket_name, e, pulsetime=pulsetime, queued=True)
+        if stopping is not None:
+            raise stopping

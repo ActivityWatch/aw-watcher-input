@@ -154,6 +154,61 @@ class TestStop(unittest.TestCase):
         self.assertLess(time.monotonic() - start, 1)
 
 
+class TestInputWhenStopping(unittest.TestCase):
+    """Input since the last poll is sent before the watcher stops (#56)."""
+
+    def run_until(self, sleep, **patches):
+        """Run with a poll time of an hour, return the heartbeats and the result."""
+        keyboard, mouse = mock.Mock(), mock.Mock()
+        keyboard.next_event.return_value = {"presses": 7}
+        mouse.next_event.return_value = {"clicks": 1}
+        with mock.patch(
+            "aw_watcher_input.main.aw_client.ActivityWatchClient"
+        ) as client, mock.patch(
+            "aw_watcher_input.main._create_listeners", return_value=(keyboard, mouse)
+        ), mock.patch(
+            "aw_watcher_input.main.sleep", side_effect=sleep
+        ), mock.patch(
+            "aw_watcher_input.main.os.getppid",
+            side_effect=patches.get("ppids") or (lambda: 100),
+        ):
+            result = CliRunner().invoke(main, ["--poll-time", "1h"])
+        # Sent before disconnecting, which is when aw-client saves its queue.
+        names = [call[0] for call in client.return_value.method_calls]
+        self.assertEqual(names[-2:], ["heartbeat", "disconnect"])
+        events = [call.args[1] for call in client.return_value.heartbeat.mock_calls]
+        return events, result
+
+    def assert_one_window(self, events):
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].data, {"presses": 7, "clicks": 1, "seq": 1})
+        # The time since the last poll, not the hour the sleep was meant to take
+        self.assertLess(events[0].duration.total_seconds(), 60)
+
+    @unittest.skipIf(os.name == "nt", "Windows ends a process without a signal")
+    def test_sigterm(self):
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+
+        def sigterm(_):
+            os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(1)
+            raise RuntimeError("did not stop")
+
+        events, result = self.run_until(sigterm)
+        self.assertEqual(result.exit_code, 0, result.exception)
+        self.assert_one_window(events)
+
+    def test_ctrl_c(self):
+        events, result = self.run_until([KeyboardInterrupt])
+        self.assertEqual(result.exit_code, 1)  # click's "Aborted!", as before
+        self.assert_one_window(events)
+
+    def test_parent_died(self):
+        events, result = self.run_until([None], ppids=[100, 1])
+        self.assertEqual(result.exit_code, 0, result.exception)
+        self.assert_one_window(events)
+
+
 class TestOrphanDetection(unittest.TestCase):
     def run_with_ppids(self, ppids):
         """Run the watcher with the given os.getppid() results, return heartbeats."""
@@ -178,11 +233,12 @@ class TestOrphanDetection(unittest.TestCase):
 
     def test_stops_when_parent_dies(self):
         # Two polls with the parent alive, then it dies (reparented to PID 1).
-        self.assertEqual(self.run_with_ppids([100, 100, 100, 1]), 2)
+        # The window that ends then is sent as well.
+        self.assertEqual(self.run_with_ppids([100, 100, 100, 1]), 3)
 
     def test_started_by_init_keeps_running(self):
         # Started by launchd/systemd: a parent PID of 1 is not an orphan.
-        self.assertEqual(self.run_with_ppids([1, 1, 1, 2]), 2)
+        self.assertEqual(self.run_with_ppids([1, 1, 1, 2]), 3)
 
 
 class FakeKeyboard(KeyboardListener):
@@ -317,7 +373,7 @@ class TestDeadListener(unittest.TestCase):
             for call in client.return_value.heartbeat.call_args_list
         ]
         # The dead listener reports 0; the 1 comes from the replacement.
-        self.assertEqual(presses, [0, 1])
+        self.assertEqual(presses, [0, 1, 0])
         # The watcher starts the first listener itself, then one replacement.
         self.assertEqual(replacements[0], first)
         self.assertEqual(len(replacements), 2)
