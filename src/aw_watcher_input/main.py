@@ -267,9 +267,6 @@ def main(
         # FIXME: Counts both keyup and keydown
         keyboard_data = keyboard.next_event()
         mouse_data = mouse.next_event()
-        if stopping is None:
-            # After reading, so that what a dying listener recorded still counts.
-            keyboard, mouse = _restart_dead_listeners(keyboard, mouse)
         seq += 1
         start, end = window_bounds(last_run, now, slept)
         e, pulsetime = build_event(
@@ -289,3 +286,7 @@ def main(
         client.heartbeat(bucket_name, e, pulsetime=pulsetime, queued=True)
         if stopping is not None:
             raise stopping
+
+        # After reading, so that what a dying listener recorded still counts, and
+        # after sending, since this can wait a second and be stopped meanwhile.
+        keyboard, mouse = _restart_dead_listeners(keyboard, mouse)

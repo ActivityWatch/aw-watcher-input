@@ -182,8 +182,6 @@ class TestInputWhenStopping(unittest.TestCase):
     def assert_one_window(self, events):
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0].data, {"presses": 7, "clicks": 1, "seq": 1})
-        # The time since the last poll, not the hour the sleep was meant to take
-        self.assertLess(events[0].duration.total_seconds(), 60)
 
     @unittest.skipIf(os.name == "nt", "Windows ends a process without a signal")
     def test_sigterm(self):
@@ -201,6 +199,26 @@ class TestInputWhenStopping(unittest.TestCase):
     def test_ctrl_c(self):
         events, result = self.run_until([KeyboardInterrupt])
         self.assertEqual(result.exit_code, 1)  # click's "Aborted!", as before
+        self.assert_one_window(events)
+
+    def test_window_covers_the_time_really_slept(self):
+        # Not the hour it was meant to sleep: suspended time would then count.
+        with mock.patch(
+            "aw_watcher_input.main.monotonic", side_effect=[100, 110]
+        ), mock.patch(
+            "aw_watcher_input.main.window_bounds", wraps=window_bounds
+        ) as bounds:
+            events, _ = self.run_until([KeyboardInterrupt])
+        self.assert_one_window(events)
+        self.assertEqual(bounds.call_args.args[2], 10)
+
+    def test_stopped_while_restarting_a_listener(self):
+        # A restart waits for the new listener. The counts are read by then.
+        with mock.patch(
+            "aw_watcher_input.main._restart_dead_listeners", side_effect=SystemExit(0)
+        ):
+            events, result = self.run_until([None])
+        self.assertEqual(result.exit_code, 0, result.exception)
         self.assert_one_window(events)
 
     def test_parent_died(self):
